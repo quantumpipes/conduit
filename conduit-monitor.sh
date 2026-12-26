@@ -19,6 +19,7 @@ source "$SCRIPT_DIR/conduit-preflight.sh"
 # Usage
 # ---------------------------------------------------------------------------
 usage() {
+    local code="${1:-0}"
     cat <<EOF
 Usage: conduit-monitor.sh [OPTIONS]
 
@@ -27,36 +28,41 @@ utilization, and Docker container stats.
 
 Options:
   --server SSH_HOST     Monitor a remote server via SSH (e.g., user@10.0.1.5)
+  --containers          Show Docker container stats only
   -h, --help            Show this help
 
 Examples:
   conduit-monitor.sh
   conduit-monitor.sh --server root@gpu-server.qp.local
 EOF
-    exit 0
+    exit "$code"
 }
 
 # ---------------------------------------------------------------------------
-# Parse arguments
+# Parse arguments (supports both --opt=value and --opt value)
 # ---------------------------------------------------------------------------
 SSH_HOST=""
+CONTAINERS_ONLY=false
 
-for arg in "$@"; do
-    case "$arg" in
-        --server=*) SSH_HOST="${arg#*=}" ;;
-        --help|-h) usage ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --server=*) SSH_HOST="${1#*=}"; shift ;;
+        --server) [[ $# -ge 2 ]] || { log_error "--server requires a value"; usage 2; }; SSH_HOST="$2"; shift 2 ;;
+        --containers) CONTAINERS_ONLY=true; shift ;;
+        --help|-h) usage 0 ;;
         *)
-            log_error "Unknown option: $arg"
-            usage
+            log_error "Unknown option: $1"
+            usage 2
             ;;
     esac
 done
 
-# Validate SSH host if provided (prevent command injection)
+# Validate SSH host if provided: disallow leading hyphens because ssh parses
+# option-like host strings as flags even before positional destination args.
 if [[ -n "$SSH_HOST" ]]; then
-    if ! [[ "$SSH_HOST" =~ ^[a-zA-Z0-9@._-]+$ ]]; then
+    if ! [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*(@[a-zA-Z0-9][a-zA-Z0-9._-]*)?$ ]]; then
         log_error "Invalid server address: $SSH_HOST"
-        exit 1
+        exit 2
     fi
 fi
 
@@ -65,11 +71,21 @@ fi
 # ---------------------------------------------------------------------------
 _run() {
     if [[ -n "$SSH_HOST" ]]; then
-        ssh -o ConnectTimeout=5 -o BatchMode=yes "$SSH_HOST" "$@" 2>/dev/null
+        ssh -o ConnectTimeout=5 -o BatchMode=yes -- "$SSH_HOST" "$@" 2>/dev/null
     else
         "$@" 2>/dev/null
     fi
 }
+
+if [[ "$CONTAINERS_ONLY" == "true" ]]; then
+    if _run command -v docker >/dev/null 2>&1; then
+        echo "--- Docker Containers ---"
+        _run docker stats --no-stream --format '"table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}\t{{.PIDs}}"' 2>/dev/null || echo "(docker stats not available)"
+    else
+        echo "(docker not available)"
+    fi
+    exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # Header

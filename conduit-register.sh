@@ -19,6 +19,7 @@ source "$SCRIPT_DIR/conduit-preflight.sh"
 # Usage
 # ---------------------------------------------------------------------------
 usage() {
+    local code="${1:-0}"
     cat <<EOF
 Usage: conduit-register.sh [OPTIONS]
 
@@ -38,11 +39,11 @@ Examples:
   conduit-register.sh --name hub --host 127.0.0.1 --port 8090
   conduit-register.sh --name grafana --host 10.0.1.5 --port 3000 --health /api/health
 EOF
-    exit 0
+    exit "$code"
 }
 
 # ---------------------------------------------------------------------------
-# Parse arguments
+# Parse arguments (supports both --opt=value and --opt value)
 # ---------------------------------------------------------------------------
 SERVICE_NAME=""
 SERVICE_HOST=""
@@ -51,18 +52,23 @@ HEALTH_PATH="/healthz"
 PROTOCOL="https"
 NO_TLS=false
 
-for arg in "$@"; do
-    case "$arg" in
-        --name=*) SERVICE_NAME="${arg#*=}" ;;
-        --host=*) SERVICE_HOST="${arg#*=}" ;;
-        --port=*) SERVICE_PORT="${arg#*=}" ;;
-        --health=*) HEALTH_PATH="${arg#*=}" ;;
-        --protocol=*) PROTOCOL="${arg#*=}" ;;
-        --no-tls) NO_TLS=true ;;
-        --help|-h) usage ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --name=*) SERVICE_NAME="${1#*=}"; shift ;;
+        --name) [[ $# -ge 2 ]] || { log_error "--name requires a value"; usage 2; }; SERVICE_NAME="$2"; shift 2 ;;
+        --host=*) SERVICE_HOST="${1#*=}"; shift ;;
+        --host) [[ $# -ge 2 ]] || { log_error "--host requires a value"; usage 2; }; SERVICE_HOST="$2"; shift 2 ;;
+        --port=*) SERVICE_PORT="${1#*=}"; shift ;;
+        --port) [[ $# -ge 2 ]] || { log_error "--port requires a value"; usage 2; }; SERVICE_PORT="$2"; shift 2 ;;
+        --health=*) HEALTH_PATH="${1#*=}"; shift ;;
+        --health) [[ $# -ge 2 ]] || { log_error "--health requires a value"; usage 2; }; HEALTH_PATH="$2"; shift 2 ;;
+        --protocol=*) PROTOCOL="${1#*=}"; shift ;;
+        --protocol) [[ $# -ge 2 ]] || { log_error "--protocol requires a value"; usage 2; }; PROTOCOL="$2"; shift 2 ;;
+        --no-tls) NO_TLS=true; shift ;;
+        --help|-h) usage 0 ;;
         *)
-            log_error "Unknown option: $arg"
-            usage
+            log_error "Unknown option: $1"
+            usage 2
             ;;
     esac
 done
@@ -72,17 +78,22 @@ done
 # ---------------------------------------------------------------------------
 if [[ -z "$SERVICE_NAME" ]]; then
     log_error "Service name is required (--name)"
-    usage
+    usage 2
 fi
 
 if [[ -z "$SERVICE_HOST" ]]; then
     log_error "Service host is required (--host)"
-    usage
+    usage 2
 fi
 
 if [[ -z "$SERVICE_PORT" ]]; then
     log_error "Service port is required (--port)"
-    usage
+    usage 2
+fi
+
+if ! [[ "$SERVICE_PORT" =~ ^[0-9]{1,5}$ ]] || (( SERVICE_PORT < 1 || SERVICE_PORT > 65535 )); then
+    log_error "Invalid port: $SERVICE_PORT (must be 1-65535)"
+    exit 2
 fi
 
 validate_service_name "$SERVICE_NAME"

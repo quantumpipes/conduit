@@ -14,9 +14,9 @@ source "$SCRIPT_DIR/common.sh"
 
 # ---------------------------------------------------------------------------
 # tls_ensure_ca
-# Generates an internal CA using Caddy if one does not exist.
-# Caddy auto-generates its internal CA on first use; this function
-# verifies the CA root certificate is present.
+# Generates an internal Ed25519 root CA with OpenSSL if one does not exist.
+# Never copies Caddy's default internal CA because the CA is a long-lived
+# signing root that uses Ed25519 for deterministic, side-channel-resistant keys.
 # ---------------------------------------------------------------------------
 tls_ensure_ca() {
     local certs_dir="${CONDUIT_CERTS_DIR:-$(ensure_config_dir)/certs}"
@@ -28,28 +28,25 @@ tls_ensure_ca() {
         return 0
     fi
 
-    require_cmd caddy
+    require_cmd openssl
 
     mkdir -p "$certs_dir"
     chmod 700 "$certs_dir"
+    set_safe_umask
 
-    # Use Caddy's built-in CA to generate a root certificate
-    caddy trust 2>/dev/null || true
+    # Generate Ed25519 internal root CA key and self-signed certificate
+    openssl genpkey -algorithm ED25519 -out "$ca_key" 2>/dev/null
+    chmod 600 "$ca_key"
 
-    # Extract CA from Caddy data directory
-    local caddy_data="${CONDUIT_CADDY_DATA:-$(ensure_config_dir)/caddy-data}"
-    local caddy_ca_root="${caddy_data}/caddy/pki/authorities/local/root.crt"
-    local caddy_ca_key="${caddy_data}/caddy/pki/authorities/local/root.key"
+    openssl req -new -x509 \
+        -key "$ca_key" \
+        -out "$ca_cert" \
+        -days 3650 \
+        -subj "/CN=${CONDUIT_APP_NAME:-qp-conduit} Internal CA/O=${CONDUIT_APP_NAME:-qp-conduit}" \
+        2>/dev/null
+    chmod 644 "$ca_cert"
 
-    if [[ -f "$caddy_ca_root" ]]; then
-        cp "$caddy_ca_root" "$ca_cert"
-        cp "$caddy_ca_key" "$ca_key"
-        chmod 600 "$ca_key"
-        chmod 644 "$ca_cert"
-        log_success "Internal CA initialized at $certs_dir"
-    else
-        log_warn "Caddy CA root not found at expected path. CA will be created on first request."
-    fi
+    log_success "Internal Ed25519 CA initialized at $certs_dir"
 }
 
 # ---------------------------------------------------------------------------

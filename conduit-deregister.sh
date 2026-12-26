@@ -18,6 +18,7 @@ source "$SCRIPT_DIR/conduit-preflight.sh"
 # Usage
 # ---------------------------------------------------------------------------
 usage() {
+    local code="${1:-0}"
     cat <<EOF
 Usage: conduit-deregister.sh [OPTIONS]
 
@@ -31,21 +32,22 @@ Options:
 Examples:
   conduit-deregister.sh --name grafana
 EOF
-    exit 0
+    exit "$code"
 }
 
 # ---------------------------------------------------------------------------
-# Parse arguments
+# Parse arguments (supports both --opt=value and --opt value)
 # ---------------------------------------------------------------------------
 SERVICE_NAME=""
 
-for arg in "$@"; do
-    case "$arg" in
-        --name=*) SERVICE_NAME="${arg#*=}" ;;
-        --help|-h) usage ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --name=*) SERVICE_NAME="${1#*=}"; shift ;;
+        --name) [[ $# -ge 2 ]] || { log_error "--name requires a value"; usage 2; }; SERVICE_NAME="$2"; shift 2 ;;
+        --help|-h) usage 0 ;;
         *)
-            log_error "Unknown option: $arg"
-            usage
+            log_error "Unknown option: $1"
+            usage 2
             ;;
     esac
 done
@@ -55,7 +57,7 @@ done
 # ---------------------------------------------------------------------------
 if [[ -z "$SERVICE_NAME" ]]; then
     log_error "Service name is required (--name)"
-    usage
+    usage 2
 fi
 
 validate_service_name "$SERVICE_NAME"

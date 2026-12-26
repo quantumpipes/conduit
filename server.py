@@ -15,6 +15,7 @@ import socket
 import subprocess
 import time
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -93,7 +94,7 @@ _BLOCKED_METADATA_IPS = frozenset(
 # ---------------------------------------------------------------------------
 
 SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}[a-zA-Z0-9]$|^[a-zA-Z0-9]$")
-HOST_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,253}[a-zA-Z0-9]$")
+HOST_RE = re.compile(r"^[A-Za-z0-9.-]+:[0-9]{1,5}$")
 HEALTH_PATH_RE = re.compile(r"^/[a-zA-Z0-9/_.-]{0,255}$")
 DOMAIN_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,253}[a-zA-Z0-9]$")
 
@@ -108,14 +109,14 @@ def _validate_service_name(name: str) -> str:
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True when an IP falls in a range that must never be a proxy upstream.
 
-    Blocks loopback (127.0.0.0/8, ::1), link-local incl. the AWS/Azure/GCP cloud
-    metadata endpoint 169.254.169.254 (169.254.0.0/16, fe80::/10), the
-    unspecified address (0.0.0.0, ::), other non-routable/reserved ranges, and
-    the non-169.254 provider metadata endpoints (Alibaba 100.100.100.200,
-    Oracle/OpenStack 192.0.0.192, IPv6 fd00:ec2::254) that the stdlib flags do
-    not classify. This closes the SSRF / metadata-pivot and proxy-takeover
-    vectors where a registered upstream is pointed at the Conduit host itself or
-    any cloud instance metadata service.
+    Unwraps IPv4-mapped IPv6 addresses (e.g. ``::ffff:127.0.0.1``) before
+    checking ranges so mapped loopback and metadata addresses cannot bypass
+    IPv4 guards. Blocks loopback (127.0.0.0/8, ::1), link-local incl. the
+    AWS/Azure/GCP cloud metadata endpoint 169.254.169.254 (169.254.0.0/16,
+    fe80::/10), the unspecified address (0.0.0.0, ::), other
+    non-routable/reserved ranges, and the non-169.254 provider metadata
+    endpoints (Alibaba 100.100.100.200, Oracle/OpenStack 192.0.0.192, IPv6
+    fd00:ec2::254) that the stdlib flags do not classify.
 
     Args:
         ip: The parsed IPv4 or IPv6 address.
@@ -124,6 +125,8 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         True if the address is in a blocked range, False if it is an allowed
         routable destination.
     """
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     return (
         ip in _BLOCKED_METADATA_IPS
         or ip.is_loopback
@@ -166,29 +169,37 @@ def _host_in_allowlist(host: str, resolved: list[ipaddress.IPv4Address | ipaddre
 
 
 def _validate_upstream_host(host: str) -> str:
-    """Validate a reverse-proxy upstream host, rejecting SSRF-prone targets.
+    """Validate a reverse-proxy upstream host:port, rejecting SSRF-prone targets.
 
-    Strips an optional ``:port`` suffix, resolves the host to its IP addresses,
-    and rejects any host that resolves into a loopback, link-local (incl. the
-    169.254.169.254 metadata endpoint), unspecified, or reserved range. When
+    Requires ``^[A-Za-z0-9.-]+:[0-9]{1,5}$`` with a valid TCP port (1 to
+    65535), resolves the host to its IP addresses, and rejects any host that
+    resolves into a loopback, link-local (incl. 169.254.169.254), IPv4-mapped
+    blocked range, unspecified, or reserved range. When
     ``CONDUIT_ALLOWED_UPSTREAMS`` is set the host must additionally match the
-    operator allowlist. This must run before the host is written into a Caddy
+    operator allowlist. This runs before the host is written into a Caddy
     ``reverse_proxy`` block so a registration cannot turn Conduit into an open
     proxy or pivot to cloud instance metadata.
 
     Args:
-        host: The upstream host as submitted, optionally including ``:port``.
+        host: The upstream ``host:port`` as submitted.
 
     Returns:
         The validated host (without the port suffix).
 
     Raises:
-        HTTPException: 422 when the host cannot be resolved, resolves into a
-            blocked range, or is not permitted by the configured allowlist.
+        HTTPException: 422 when the format or port is invalid, the host cannot
+            be resolved, resolves into a blocked range, or is not permitted by
+            the configured allowlist.
     """
-    # Separate an optional :port suffix. IPv6 literals are not accepted here
-    # because the registry/Caddy block uses host:port and bare v6 is ambiguous.
-    bare = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if not HOST_RE.match(host):
+        raise HTTPException(
+            422,
+            "Invalid upstream host: must match ^[A-Za-z0-9.-]+:[0-9]{1,5}$",
+        )
+    bare, port_str = host.rsplit(":", 1)
+    port = int(port_str)
+    if port < 1 or port > 65535:
+        raise HTTPException(422, "Invalid upstream port: must be between 1 and 65535")
 
     # A literal IP is validated directly; a name is resolved (DNS rebinding is
     # mitigated because every resolved address must pass, and the bash layer
@@ -231,7 +242,7 @@ def _validate_upstream_host(host: str) -> str:
 
 class ServiceRegister(BaseModel):
     name: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
-    host: str = Field(..., min_length=3, max_length=255, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]*$")
+    host: str = Field(..., min_length=3, max_length=255, pattern=r"^[A-Za-z0-9.-]+:[0-9]{1,5}$")
     health_path: str = Field(default="/", max_length=256, pattern=r"^/[a-zA-Z0-9/_.-]*$")
     no_tls: bool = False
     # Re-registering an existing service name is an explicit, audited override:
@@ -297,6 +308,42 @@ async def require_privileged(x_api_key: str = Header(default="")) -> None:
         raise HTTPException(401, "Invalid or missing API key")
 
 
+def _is_loopback_bind_host(host: str) -> bool:
+    """Return True when ``host`` refers strictly to a loopback interface."""
+    try:
+        ip = ipaddress.ip_address(host)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def _enforce_bind_security() -> None:
+    """Refuse non-loopback startup when CONDUIT_API_KEY is unset.
+
+    Runs inside FastAPI lifespan (and __main__) so direct ASGI launches such as
+    ``uvicorn server:app --host 0.0.0.0`` cannot bypass the authentication gate
+    and expose read-only or admin routes unauthenticated on a routable interface.
+
+    Raises:
+        RuntimeError: When BIND_HOST is non-loopback and API_KEY is empty.
+    """
+    if not _is_loopback_bind_host(BIND_HOST) and not API_KEY:
+        raise RuntimeError(
+            "Refusing to start: CONDUIT_BIND_HOST is non-loopback "
+            f"({BIND_HOST!r}) but CONDUIT_API_KEY is unset. Set an API key "
+            "before exposing the admin server on a routable interface."
+        )
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Enforce startup security invariants for all ASGI launch paths."""
+    _enforce_bind_security()
+    yield
+
+
 # ---------------------------------------------------------------------------
 # App setup
 # ---------------------------------------------------------------------------
@@ -305,6 +352,7 @@ app = FastAPI(
     title="QP Conduit",
     version="0.2.0",
     dependencies=[Depends(verify_api_key)],
+    lifespan=lifespan,
 )
 
 import logging as _logging
@@ -613,7 +661,8 @@ def register_service(body: ServiceRegister):
     """
     # SSRF / proxy-takeover guard: resolve and range-check the upstream before
     # it is ever written into a Caddy reverse_proxy block.
-    _validate_upstream_host(body.host)
+    upstream_host = _validate_upstream_host(body.host)
+    upstream_port = body.host.rsplit(":", 1)[1]
 
     # Re-registration of an existing live service requires an explicit override.
     existing = _read_json(REGISTRY_PATH, {"services": []}).get("services", [])
@@ -624,7 +673,7 @@ def register_service(body: ServiceRegister):
             "Set overwrite=true to repoint an existing route.",
         )
 
-    args = ["--name", body.name, "--host", body.host]
+    args = ["--name", body.name, "--host", upstream_host, "--port", upstream_port]
     if body.health_path and body.health_path != "/":
         args += ["--health", body.health_path]
     if body.no_tls:
@@ -820,10 +869,11 @@ if UI_DIST.exists():
 
     @app.get("/{path:path}")
     def spa_fallback(path: str):
-        # Path traversal guard
+        # Path traversal guard: use is_relative_to because string startswith
+        # allows sibling directory prefix bypasses (e.g. ui/dist-secret).
         if path:
             file_path = (UI_DIST / path).resolve()
-            if not str(file_path).startswith(str(_UI_DIST_RESOLVED)):
+            if not file_path.is_relative_to(_UI_DIST_RESOLVED):
                 raise HTTPException(403, "Forbidden")
             if file_path.exists() and file_path.is_file():
                 return FileResponse(str(file_path))
@@ -841,21 +891,11 @@ if UI_DIST.exists():
 if __name__ == "__main__":
     import uvicorn
 
-    # Bind loopback-only by default so the privileged admin API is never exposed
-    # on a routable interface unless the operator explicitly sets a non-loopback
-    # CONDUIT_BIND_HOST. When the bind host is non-loopback, refuse to start
-    # unless CONDUIT_API_KEY is configured, so a routable surface is never
-    # served unauthenticated.
+    # Bind loopback-only by default because exposing the privileged admin API
+    # unauthenticated on a routable interface allows remote route takeover.
     try:
-        _is_loopback_bind = ipaddress.ip_address(BIND_HOST).is_loopback
-    except ValueError:
-        _is_loopback_bind = BIND_HOST == "localhost"
-
-    if not _is_loopback_bind and not API_KEY:
-        raise SystemExit(
-            "Refusing to start: CONDUIT_BIND_HOST is non-loopback "
-            f"({BIND_HOST!r}) but CONDUIT_API_KEY is unset. Set an API key "
-            "before exposing the admin server on a routable interface."
-        )
+        _enforce_bind_security()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
 
     uvicorn.run(app, host=BIND_HOST, port=BIND_PORT)

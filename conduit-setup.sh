@@ -19,6 +19,7 @@ source "$SCRIPT_DIR/conduit-preflight.sh"
 # Usage
 # ---------------------------------------------------------------------------
 usage() {
+    local code="${1:-0}"
     cat <<EOF
 Usage: conduit-setup.sh [OPTIONS]
 
@@ -40,27 +41,31 @@ Environment:
   CONDUIT_PROXY_PORT    Proxy port (alternative to --proxy-port)
   CONDUIT_UPSTREAM_DNS  Upstream DNS (alternative to --upstream-dns)
 EOF
-    exit 0
+    exit "$code"
 }
 
 # ---------------------------------------------------------------------------
-# Parse arguments
+# Parse arguments (supports both --opt=value and --opt value)
 # ---------------------------------------------------------------------------
 SKIP_DNS=false
 SKIP_TLS=false
 
-for arg in "$@"; do
-    case "$arg" in
-        --domain=*) CONDUIT_DOMAIN="${arg#*=}" ;;
-        --dns-port=*) CONDUIT_DNS_PORT="${arg#*=}" ;;
-        --proxy-port=*) CONDUIT_PROXY_PORT="${arg#*=}" ;;
-        --upstream-dns=*) CONDUIT_UPSTREAM_DNS="${arg#*=}" ;;
-        --skip-dns) SKIP_DNS=true ;;
-        --skip-tls) SKIP_TLS=true ;;
-        --help|-h) usage ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --domain=*) CONDUIT_DOMAIN="${1#*=}"; shift ;;
+        --domain) [[ $# -ge 2 ]] || { log_error "--domain requires a value"; usage 2; }; CONDUIT_DOMAIN="$2"; shift 2 ;;
+        --dns-port=*) CONDUIT_DNS_PORT="${1#*=}"; shift ;;
+        --dns-port) [[ $# -ge 2 ]] || { log_error "--dns-port requires a value"; usage 2; }; CONDUIT_DNS_PORT="$2"; shift 2 ;;
+        --proxy-port=*) CONDUIT_PROXY_PORT="${1#*=}"; shift ;;
+        --proxy-port) [[ $# -ge 2 ]] || { log_error "--proxy-port requires a value"; usage 2; }; CONDUIT_PROXY_PORT="$2"; shift 2 ;;
+        --upstream-dns=*) CONDUIT_UPSTREAM_DNS="${1#*=}"; shift ;;
+        --upstream-dns) [[ $# -ge 2 ]] || { log_error "--upstream-dns requires a value"; usage 2; }; CONDUIT_UPSTREAM_DNS="$2"; shift 2 ;;
+        --skip-dns) SKIP_DNS=true; shift ;;
+        --skip-tls) SKIP_TLS=true; shift ;;
+        --help|-h) usage 0 ;;
         *)
-            log_error "Unknown option: $arg"
-            usage
+            log_error "Unknown option: $1"
+            usage 2
             ;;
     esac
 done

@@ -20,6 +20,7 @@ source "$SCRIPT_DIR/conduit-preflight.sh"
 # Usage
 # ---------------------------------------------------------------------------
 usage() {
+    local code="${1:-0}"
     cat <<EOF
 Usage: conduit-dns.sh [OPTIONS]
 
@@ -32,23 +33,24 @@ Options:
 
 With no options, lists all DNS entries.
 EOF
-    exit 0
+    exit "$code"
 }
 
 # ---------------------------------------------------------------------------
-# Parse arguments
+# Parse arguments (supports both --opt=value and --opt value)
 # ---------------------------------------------------------------------------
 ACTION="list"
 TARGET_NAME=""
 
-for arg in "$@"; do
-    case "$arg" in
-        --flush) ACTION="flush" ;;
-        --resolve=*) ACTION="resolve"; TARGET_NAME="${arg#*=}" ;;
-        --help|-h) usage ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --flush) ACTION="flush"; shift ;;
+        --resolve=*) ACTION="resolve"; TARGET_NAME="${1#*=}"; shift ;;
+        --resolve) [[ $# -ge 2 ]] || { log_error "--resolve requires a value"; usage 2; }; ACTION="resolve"; TARGET_NAME="$2"; shift 2 ;;
+        --help|-h) usage 0 ;;
         *)
-            log_error "Unknown option: $arg"
-            usage
+            log_error "Unknown option: $1"
+            usage 2
             ;;
     esac
 done

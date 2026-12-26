@@ -21,6 +21,7 @@ source "$SCRIPT_DIR/conduit-preflight.sh"
 # Usage
 # ---------------------------------------------------------------------------
 usage() {
+    local code="${1:-0}"
     cat <<EOF
 Usage: conduit-certs.sh [OPTIONS]
 
@@ -34,24 +35,26 @@ Options:
 
 With no options, lists all certificates and their expiry dates.
 EOF
-    exit 0
+    exit "$code"
 }
 
 # ---------------------------------------------------------------------------
-# Parse arguments
+# Parse arguments (supports both --opt=value and --opt value)
 # ---------------------------------------------------------------------------
 ACTION="list"
 TARGET_NAME=""
 
-for arg in "$@"; do
-    case "$arg" in
-        --rotate=*) ACTION="rotate"; TARGET_NAME="${arg#*=}" ;;
-        --inspect=*) ACTION="inspect"; TARGET_NAME="${arg#*=}" ;;
-        --trust) ACTION="trust" ;;
-        --help|-h) usage ;;
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --rotate=*) ACTION="rotate"; TARGET_NAME="${1#*=}"; shift ;;
+        --rotate) [[ $# -ge 2 ]] || { log_error "--rotate requires a value"; usage 2; }; ACTION="rotate"; TARGET_NAME="$2"; shift 2 ;;
+        --inspect=*) ACTION="inspect"; TARGET_NAME="${1#*=}"; shift ;;
+        --inspect) [[ $# -ge 2 ]] || { log_error "--inspect requires a value"; usage 2; }; ACTION="inspect"; TARGET_NAME="$2"; shift 2 ;;
+        --trust) ACTION="trust"; shift ;;
+        --help|-h) usage 0 ;;
         *)
-            log_error "Unknown option: $arg"
-            usage
+            log_error "Unknown option: $1"
+            usage 2
             ;;
     esac
 done

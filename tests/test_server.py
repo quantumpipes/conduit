@@ -290,46 +290,50 @@ class TestListServices:
 
 
 class TestRegisterService:
-    @patch("server._validate_upstream_host", lambda host: host)
+    @patch("server._validate_upstream_host", lambda host: host.rsplit(":", 1)[0])
     @patch("server._run")
     def test_validates_required_name(self, mock_run, priv_client):
         mock_run.return_value = {"ok": True, "stdout": "", "stderr": "", "exit_code": 0}
-        resp = priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5"})
+        resp = priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5:8080"})
         assert resp.status_code == 200
 
-    @patch("server._validate_upstream_host", lambda host: host)
+    @patch("server._validate_upstream_host", lambda host: host.rsplit(":", 1)[0])
     @patch("server._run")
     def test_calls_register_script(self, mock_run, priv_client):
         mock_run.return_value = {"ok": True, "stdout": "", "stderr": "", "exit_code": 0}
-        priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5"})
+        priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5:8080"})
         mock_run.assert_called_once()
         args = mock_run.call_args[0]
         assert args[0] == "conduit-register.sh"
 
-    @patch("server._validate_upstream_host", lambda host: host)
+    @patch("server._validate_upstream_host", lambda host: host.rsplit(":", 1)[0])
     @patch("server._run")
     def test_passes_name_and_host(self, mock_run, priv_client):
         mock_run.return_value = {"ok": True, "stdout": "", "stderr": "", "exit_code": 0}
-        priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5"})
+        priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5:8080"})
         call_args = mock_run.call_args[0]
         assert "--name" in call_args
         assert "hub" in call_args
         assert "--host" in call_args
         assert "10.0.1.5" in call_args
+        assert "--port" in call_args
+        assert "8080" in call_args
 
-    @patch("server._validate_upstream_host", lambda host: host)
+    @patch("server._validate_upstream_host", lambda host: host.rsplit(":", 1)[0])
     @patch("server._run")
     def test_passes_no_tls_flag(self, mock_run, priv_client):
         mock_run.return_value = {"ok": True, "stdout": "", "stderr": "", "exit_code": 0}
-        priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5", "no_tls": True})
+        priv_client.post(
+            "/api/services", json={"name": "hub", "host": "10.0.1.5:8080", "no_tls": True}
+        )
         call_args = mock_run.call_args[0]
         assert "--no-tls" in call_args
 
-    @patch("server._validate_upstream_host", lambda host: host)
+    @patch("server._validate_upstream_host", lambda host: host.rsplit(":", 1)[0])
     @patch("server._run")
     def test_returns_script_result(self, mock_run, priv_client):
         mock_run.return_value = {"ok": False, "stdout": "", "stderr": "error", "exit_code": 1}
-        resp = priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5"})
+        resp = priv_client.post("/api/services", json={"name": "hub", "host": "10.0.1.5:8080"})
         data = resp.json()
         assert data["ok"] is False
 
@@ -858,7 +862,7 @@ class TestPrivilegedFailClosed:
         ("post", "/api/dns/flush", None),
         ("post", "/api/tls/hub/rotate", None),
         ("delete", "/api/services/hub", None),
-        ("post", "/api/services", {"name": "hub", "host": "10.0.1.5"}),
+        ("post", "/api/services", {"name": "hub", "host": "10.0.1.5:8080"}),
     ]
 
     @pytest.mark.parametrize("method,path,body", PRIVILEGED_CALLS)
@@ -896,11 +900,15 @@ class TestUpstreamSSRFGuard:
     @pytest.mark.parametrize(
         "host",
         [
-            "127.0.0.1",
-            "169.254.169.254",  # AWS/Azure/GCP cloud metadata endpoint
-            "100.100.100.200",  # Alibaba Cloud ECS metadata endpoint
-            "192.0.0.192",  # Oracle Cloud / OpenStack metadata endpoint
-            "0.0.0.0",
+            "127.0.0.1:8080",
+            "169.254.169.254:80",  # AWS/Azure/GCP cloud metadata endpoint
+            "100.100.100.200:80",  # Alibaba Cloud ECS metadata endpoint
+            "192.0.0.192:80",  # Oracle Cloud / OpenStack metadata endpoint
+            "0.0.0.0:8080",
+            "203.0.113.10",  # missing :port
+            "203.0.113.10:0",  # port out of range
+            "203.0.113.10:65536",  # port out of range
+            "bad_host:8080",  # underscore disallowed by ^[A-Za-z0-9.-]+:[0-9]{1,5}$
         ],
     )
     @patch("server._run")
@@ -912,32 +920,32 @@ class TestUpstreamSSRFGuard:
     @patch("server._run")
     def test_allows_routable_upstream(self, mock_run, priv_client):
         mock_run.return_value = {"ok": True, "stdout": "", "stderr": "", "exit_code": 0}
-        resp = priv_client.post("/api/services", json={"name": "hub", "host": "203.0.113.10"})
+        resp = priv_client.post("/api/services", json={"name": "hub", "host": "203.0.113.10:8080"})
         assert resp.status_code == 200
         mock_run.assert_called_once()
 
     @patch("server._run")
     def test_unresolvable_host_rejected(self, mock_run, priv_client):
         resp = priv_client.post(
-            "/api/services", json={"name": "hub", "host": "no-such-host.invalid"}
+            "/api/services", json={"name": "hub", "host": "no-such-host.invalid:8080"}
         )
         assert resp.status_code == 422
         mock_run.assert_not_called()
 
-    @patch("server._validate_upstream_host", lambda host: host)
+    @patch("server._validate_upstream_host", lambda host: host.rsplit(":", 1)[0])
     @patch("server._run")
     def test_reregister_requires_overwrite(self, mock_run, priv_client, populated_registry):
-        resp = priv_client.post("/api/services", json={"name": "hub", "host": "203.0.113.10"})
+        resp = priv_client.post("/api/services", json={"name": "hub", "host": "203.0.113.10:8080"})
         assert resp.status_code == 409
         mock_run.assert_not_called()
 
-    @patch("server._validate_upstream_host", lambda host: host)
+    @patch("server._validate_upstream_host", lambda host: host.rsplit(":", 1)[0])
     @patch("server._run")
     def test_reregister_with_overwrite_allowed(self, mock_run, priv_client, populated_registry):
         mock_run.return_value = {"ok": True, "stdout": "", "stderr": "", "exit_code": 0}
         resp = priv_client.post(
             "/api/services",
-            json={"name": "hub", "host": "203.0.113.10", "overwrite": True},
+            json={"name": "hub", "host": "203.0.113.10:8080", "overwrite": True},
         )
         assert resp.status_code == 200
         mock_run.assert_called_once()
@@ -947,7 +955,7 @@ class TestUpstreamSSRFGuard:
         import server as srv
 
         monkeypatch.setattr(srv, "ALLOWED_UPSTREAMS", ["203.0.113.0/24"])
-        resp = priv_client.post("/api/services", json={"name": "hub", "host": "198.51.100.7"})
+        resp = priv_client.post("/api/services", json={"name": "hub", "host": "198.51.100.7:8080"})
         assert resp.status_code == 422
         mock_run.assert_not_called()
 
@@ -957,7 +965,7 @@ class TestUpstreamSSRFGuard:
 
         monkeypatch.setattr(srv, "ALLOWED_UPSTREAMS", ["203.0.113.0/24"])
         mock_run.return_value = {"ok": True, "stdout": "", "stderr": "", "exit_code": 0}
-        resp = priv_client.post("/api/services", json={"name": "hub", "host": "203.0.113.42"})
+        resp = priv_client.post("/api/services", json={"name": "hub", "host": "203.0.113.42:8080"})
         assert resp.status_code == 200
         mock_run.assert_called_once()
 
@@ -969,9 +977,13 @@ class TestValidateUpstreamHostUnit:
         "addr",
         [
             "127.0.0.1",
+            "::ffff:127.0.0.1",  # IPv4-mapped loopback
             "169.254.169.254",  # AWS/Azure/GCP-IPv4 metadata (link-local)
+            "::ffff:169.254.169.254",  # IPv4-mapped link-local metadata
             "100.100.100.200",  # Alibaba metadata (not flagged by stdlib)
+            "::ffff:100.100.100.200",  # IPv4-mapped Alibaba metadata
             "192.0.0.192",  # Oracle/OpenStack metadata (not flagged by stdlib)
+            "::ffff:192.0.0.192",  # IPv4-mapped Oracle metadata
             "fd00:ec2::254",  # IPv6 cloud metadata (ULA, not flagged by stdlib)
             "0.0.0.0",
             "::1",
@@ -995,3 +1007,22 @@ class TestValidateUpstreamHostUnit:
         import server as srv
 
         assert srv._validate_upstream_host("203.0.113.5:8090") == "203.0.113.5"
+
+    def test_lifespan_refuses_non_loopback_without_api_key(self, monkeypatch):
+        from fastapi.testclient import TestClient
+        import server as srv
+
+        monkeypatch.setattr(srv, "BIND_HOST", "0.0.0.0")
+        monkeypatch.setattr(srv, "API_KEY", "")
+        with pytest.raises(RuntimeError, match="CONDUIT_API_KEY is unset"):
+            with TestClient(srv.app):
+                pass
+
+    def test_lifespan_allows_non_loopback_with_api_key(self, monkeypatch):
+        from fastapi.testclient import TestClient
+        import server as srv
+
+        monkeypatch.setattr(srv, "BIND_HOST", "0.0.0.0")
+        monkeypatch.setattr(srv, "API_KEY", TEST_API_KEY)
+        with TestClient(srv.app, headers=PRIVILEGED_HEADERS) as c:
+            assert c.get("/api/ping").status_code == 200
